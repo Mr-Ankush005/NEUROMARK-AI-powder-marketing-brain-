@@ -124,3 +124,96 @@ def get_brand_profile():
         ).fetchone()
 
         return dict(row) if row else None
+
+def initialize_campaign_table():
+    with get_connection() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_briefs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                campaign_name TEXT NOT NULL,
+                objective TEXT,
+                product_service TEXT,
+                offer TEXT,
+                target_audience TEXT,
+                geography TEXT,
+                channels TEXT,
+                start_date TEXT,
+                end_date TEXT,
+                budget_range TEXT,
+                language TEXT,
+                call_to_action TEXT,
+                landing_page TEXT,
+                benefits TEXT,
+                proof_points TEXT,
+                restrictions TEXT,
+                success_metrics TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+
+def save_campaign_brief(data):
+    initialize_campaign_table()
+
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO campaign_briefs (
+                campaign_name,
+                objective,
+                product_service,
+                offer,
+                target_audience,
+                geography,
+                channels,
+                start_date,
+                end_date,
+                budget_range,
+                language,
+                call_to_action,
+                landing_page,
+                benefits,
+                proof_points,
+                restrictions,
+                success_metrics
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            data["campaign_name"],
+            data["objective"],
+            data["product_service"],
+            data["offer"],
+            data["target_audience"],
+            data["geography"],
+            data["channels"],
+            data["start_date"],
+            data["end_date"],
+            data["budget_range"],
+            data["language"],
+            data["call_to_action"],
+            data["landing_page"],
+            data["benefits"],
+            data["proof_points"],
+            data["restrictions"],
+            data["success_metrics"]
+        ))
+
+
+def get_campaign_briefs():
+    initialize_campaign_table()
+
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM campaign_briefs ORDER BY id DESC"
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+def get_latest_campaign_brief():
+    initialize_campaign_table()
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM campaign_briefs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+        return dict(row) if row else None
