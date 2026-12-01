@@ -122,8 +122,19 @@ elif page == "Brand Profile":
 
 elif page == "Campaign Brief":
 
-    st.header("Campaign Brief")
-    st.info("Campaign Brief module will be implemented in SET 2.")
+    import importlib.util
+
+    module_path = BASE_DIR / "03_Campaign_Brief.py"
+
+    spec = importlib.util.spec_from_file_location(
+        "campaign_brief_page",
+        module_path
+    )
+
+    campaign_page = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(campaign_page)
+
+    campaign_page.render_page()
 
 elif page == "Campaign Strategy":
 
