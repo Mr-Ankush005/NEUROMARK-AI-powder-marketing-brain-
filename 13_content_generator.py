@@ -6,13 +6,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+from groq import Groq
 
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR / ".env", override=True)
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
 
 
 def load_module(filename: str, module_name: str) -> Any:
@@ -88,7 +87,11 @@ def get_available_channels(brief: Dict[str, Any]) -> List[str]:
     if not isinstance(channels, list):
         return []
 
-    return [str(channel).strip() for channel in channels if str(channel).strip()]
+    return [
+        str(channel).strip()
+        for channel in channels
+        if str(channel).strip()
+    ]
 
 
 def build_content_prompt(
@@ -184,17 +187,17 @@ def generate_content(
     model_name: str = DEFAULT_MODEL,
 ) -> Dict[str, Any]:
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
 
-    if not api_key or api_key == "your_actual_gemini_api_key_here":
+    if not api_key:
         raise RuntimeError(
-            "GEMINI_API_KEY is missing. Add your key to the .env file."
+            "GROQ_API_KEY is missing. Add your Groq key to the .env file."
         )
 
-    if not channel.strip():
+    if not isinstance(channel, str) or not channel.strip():
         raise ValueError("Please select a marketing channel.")
 
-    if not content_format.strip():
+    if not isinstance(content_format, str) or not content_format.strip():
         raise ValueError("Please select a content format.")
 
     validate_strategy(strategy)
@@ -221,26 +224,46 @@ def generate_content(
         additional_instructions=additional_instructions,
     )
 
-    client = genai.Client(api_key=api_key)
+    client = Groq(api_key=api_key)
 
-    response = client.models.generate_content(
+    response = client.chat.completions.create(
         model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.5,
-        ),
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a professional marketing copywriter. "
+                    "Return valid JSON only, following the requested "
+                    "output structure."
+                ),
+            },
+            {
+                "role": "user",
+                "content": prompt,
+            },
+        ],
+        temperature=0.5,
+        max_completion_tokens=3000,
+        response_format={"type": "json_object"},
     )
 
-    if not response or not response.text:
-        raise RuntimeError("Gemini returned an empty content response.")
+    if not response or not response.choices:
+        raise RuntimeError("Groq returned an empty response.")
+
+    response_text = response.choices[0].message.content
+
+    if not response_text:
+        raise RuntimeError("Groq returned empty content.")
 
     try:
-        content = json.loads(response.text)
+        content = json.loads(response_text)
     except json.JSONDecodeError as exc:
         raise ValueError(
-            "Gemini returned invalid JSON. Please try generating again."
+            "Groq returned invalid JSON. Please try generating again."
         ) from exc
+
+    if not isinstance(content, dict):
+        raise ValueError("Groq returned an invalid content structure.")
 
     required_keys = [
         "campaign_name",
@@ -269,12 +292,39 @@ def generate_content(
             f"Generated content is missing fields: {missing_keys}"
         )
 
+    if not isinstance(content["hashtags"], list):
+        raise ValueError("Generated hashtags must be a list.")
+
+    if not isinstance(content["compliance_notes"], list):
+        raise ValueError("Compliance notes must be a list.")
+
     content["human_review_required"] = True
+
+
     content["_meta"] = {
-        "model_used": model_name,
+        "model_used": response.model or model_name,
+        "provider": "Groq",
         "brand_name": brand.get("brand_name", ""),
         "campaign_name": brief.get("campaign_name", ""),
         "status": "Draft - Pending Human Review",
     }
 
+    # Save generated content permanently in SQLite
+    db = load_module(
+        "19_db.py",
+        "content_database_module"
+    )
+
+    saved_content_id = db.save_generated_content(
+        campaign_name=brief.get("campaign_name", "Untitled Campaign"),
+        channel=channel,
+        content_format=content_format,
+        content_data=content,
+        campaign_brief_id=brief.get("id"),
+    )
+
+    content["_meta"]["database_id"] = saved_content_id
+    content["_meta"]["storage_status"] = "Saved Successfully"
+
     return content
+
