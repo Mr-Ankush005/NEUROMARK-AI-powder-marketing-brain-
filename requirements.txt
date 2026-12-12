@@ -8,3 +8,6 @@ pydantic
 python-docx
 reportlab
 pytest
+groq
+openai
+requests

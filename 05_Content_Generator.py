@@ -29,6 +29,19 @@ def load_backend():
     return module
 
 
+def load_ai_client():
+    """Dynamically load 10_ai_client.py."""
+    client_path = BASE_DIR / "10_ai_client.py"
+    if not client_path.exists():
+        raise FileNotFoundError(f"AI client not found at {client_path}")
+    spec = importlib.util.spec_from_file_location("ai_client", str(client_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load module spec from {client_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def render_generated_content(content, prefix="generated"):
     st.subheader("Generated Marketing Content")
 
@@ -182,9 +195,9 @@ def render_page():
 
     try:
         backend = load_backend()
-
+        ai_client_module = load_ai_client()
     except Exception as error:
-        st.error(f"Unable to load content generator: {error}")
+        st.error(f"Unable to load modules: {error}")
         return
 
     # Saved content history is independent of session state.
@@ -268,6 +281,89 @@ def render_page():
         )
         return
 
+    # AI Provider & Model Selection
+    st.divider()
+    st.subheader("🤖 AI Provider & Model Selection")
+
+    # Get AI provider options for UI
+    provider_options = ai_client_module.get_provider_options_for_ui()
+    configured_providers = [name for name, info in provider_options.items() if info["enabled"]]
+
+    if not configured_providers:
+        st.error(
+            "No AI providers configured. Please add at least one API key to your `.env` file:\n"
+            "- `GROQ_API_KEY` (Groq)\n"
+            "- `GEMINI_API_KEY` (Google Gemini)\n"
+            "- `TOGETHER_API_KEY` (Together AI)\n"
+            "- `OPENROUTER_API_KEY` (OpenRouter)\n"
+            "- `HF_API_KEY` (Hugging Face)"
+        )
+        st.stop()
+
+    # Check if campaign brief has saved AI config
+    saved_provider = None
+    saved_model = None
+    if brief.get("id"):
+        saved_config = ai_client_module.get_campaign_ai_config(brief["id"])
+        if saved_config:
+            saved_provider = saved_config.get("provider")
+            saved_model = saved_config.get("model")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        # Provider selection
+        provider_labels = [
+            f"{name} {'✅' if info['enabled'] else '❌'}"
+            for name, info in provider_options.items()
+        ]
+        default_provider_idx = 0
+        if saved_provider and saved_provider in provider_options:
+            default_provider_idx = list(provider_options.keys()).index(saved_provider)
+        elif configured_providers:
+            default_provider_idx = list(provider_options.keys()).index(configured_providers[0])
+
+        selected_provider_label = st.selectbox(
+            "AI Provider",
+            options=list(range(len(provider_options))),
+            index=default_provider_idx,
+            format_func=lambda i: provider_labels[i],
+            help="Select an AI provider. Only configured providers (✅) will work.",
+            key="content_provider_select",
+        )
+        selected_provider = list(provider_options.keys())[selected_provider_label]
+
+    with col2:
+        # Model selection based on provider
+        provider_info = provider_options[selected_provider]
+        available_models = provider_info["models"]
+        default_model = provider_info["default_model"]
+
+        if saved_model and saved_model in available_models:
+            default_model_idx = available_models.index(saved_model)
+        else:
+            default_model_idx = available_models.index(default_model)
+
+        selected_model = st.selectbox(
+            "Model",
+            options=available_models,
+            index=default_model_idx,
+            help=f"Models available for {selected_provider}. Default: {default_model}",
+            key="content_model_select",
+        )
+
+    # Show provider status
+    if not provider_options[selected_provider]["enabled"]:
+        st.warning(
+            f"⚠️ {selected_provider} is not configured. "
+            f"Add `{provider_options[selected_provider]['env_key']}` to your `.env` file."
+        )
+    else:
+        st.success(f"✅ {selected_provider} configured — using model: `{selected_model}`")
+
+    # Show provider description
+    st.caption(f"ℹ️ {provider_options[selected_provider]['description']}")
+
     st.divider()
     st.subheader("Content Configuration")
 
@@ -325,27 +421,32 @@ def render_page():
             else tone_override
         )
 
-        with st.spinner(
-            "Generating your marketing content with Groq..."
-        ):
-            try:
-                generated_content = backend.generate_content(
-                    strategy=strategy,
-                    channel=selected_channel,
-                    content_format=selected_format,
-                    tone_override=final_tone,
-                    additional_instructions=additional_instructions,
-                )
+        if not provider_options[selected_provider]["enabled"]:
+            st.error(f"Cannot generate: {selected_provider} is not configured.")
+        else:
+            with st.spinner(
+                f"Generating your marketing content with {selected_provider} ({selected_model})..."
+            ):
+                try:
+                    generated_content = backend.generate_content(
+                        strategy=strategy,
+                        channel=selected_channel,
+                        content_format=selected_format,
+                        tone_override=final_tone,
+                        additional_instructions=additional_instructions,
+                        provider=selected_provider,
+                        model=selected_model,
+                    )
 
-                st.session_state["generated_content"] = generated_content
-                st.session_state["content_generation_error"] = None
+                    st.session_state["generated_content"] = generated_content
+                    st.session_state["content_generation_error"] = None
 
-                st.success(
-                    "Content generated and saved successfully!"
-                )
+                    st.success(
+                        "Content generated and saved successfully!"
+                    )
 
-            except Exception as error:
-                st.session_state["content_generation_error"] = str(error)
+                except Exception as error:
+                    st.session_state["content_generation_error"] = str(error)
 
     generation_error = st.session_state.get(
         "content_generation_error"

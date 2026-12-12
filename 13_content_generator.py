@@ -3,15 +3,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
-from groq import Groq
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env", override=True)
-
-DEFAULT_MODEL = "openai/gpt-oss-120b"
 
 
 def load_module(filename: str, module_name: str) -> Any:
@@ -184,15 +181,9 @@ def generate_content(
     content_format: str,
     tone_override: str = "",
     additional_instructions: str = "",
-    model_name: str = DEFAULT_MODEL,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> Dict[str, Any]:
-
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-
-    if not api_key:
-        raise RuntimeError(
-            "GROQ_API_KEY is missing. Add your Groq key to the .env file."
-        )
 
     if not isinstance(channel, str) or not channel.strip():
         raise ValueError("Please select a marketing channel.")
@@ -214,6 +205,15 @@ def generate_content(
             f"{', '.join(available_channels)}"
         )
 
+    # If provider/model not specified, try to load from campaign brief
+    if not provider or not model:
+        if brief.get("id"):
+            ai_client_module = load_module("10_ai_client.py", "ai_client_module")
+            saved_config = ai_client_module.get_campaign_ai_config(brief["id"])
+            if saved_config:
+                provider = provider or saved_config.get("provider")
+                model = model or saved_config.get("model")
+
     prompt = build_content_prompt(
         brand=brand,
         brief=brief,
@@ -224,46 +224,42 @@ def generate_content(
         additional_instructions=additional_instructions,
     )
 
-    client = Groq(api_key=api_key)
+    # Import and use AI client
+    ai_client_module = load_module("10_ai_client.py", "ai_client_module")
+    ai_client = ai_client_module.get_ai_client()
 
-    response = client.chat.completions.create(
-        model=model_name,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You are a professional marketing copywriter. "
-                    "Return valid JSON only, following the requested "
-                    "output structure."
-                ),
-            },
-            {
-                "role": "user",
-                "content": prompt,
-            },
-        ],
-        temperature=0.5,
-        max_completion_tokens=3000,
-        response_format={"type": "json_object"},
+    system_prompt = (
+        "You are a professional marketing copywriter. "
+        "Return valid JSON only, following the requested "
+        "output structure."
     )
 
-    if not response or not response.choices:
-        raise RuntimeError("Groq returned an empty response.")
+    response_data = ai_client.generate(
+        system_prompt=system_prompt,
+        user_prompt=prompt,
+        temperature=0.5,
+        max_tokens=3000,
+        response_format={"type": "json_object"},
+        provider=provider,
+        model=model,
+    )
 
-    response_text = response.choices[0].message.content
+    response_text = response_data["content"]
+    actual_model = response_data["model"]
+    actual_provider = response_data["provider"]
 
     if not response_text:
-        raise RuntimeError("Groq returned empty content.")
+        raise RuntimeError(f"{actual_provider} returned empty content.")
 
     try:
         content = json.loads(response_text)
     except json.JSONDecodeError as exc:
         raise ValueError(
-            "Groq returned invalid JSON. Please try generating again."
+            f"{actual_provider} returned invalid JSON. Please try generating again."
         ) from exc
 
     if not isinstance(content, dict):
-        raise ValueError("Groq returned an invalid content structure.")
+        raise ValueError(f"{actual_provider} returned an invalid content structure.")
 
     required_keys = [
         "campaign_name",
@@ -300,10 +296,9 @@ def generate_content(
 
     content["human_review_required"] = True
 
-
     content["_meta"] = {
-        "model_used": response.model or model_name,
-        "provider": "Groq",
+        "model_used": actual_model,
+        "provider": actual_provider,
         "brand_name": brand.get("brand_name", ""),
         "campaign_name": brief.get("campaign_name", ""),
         "status": "Draft - Pending Human Review",
@@ -328,3 +323,7 @@ def generate_content(
 
     return content
 
+
+# Need to add Optional import at top
+if __name__ == "__main__":
+    pass

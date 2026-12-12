@@ -148,9 +148,20 @@ def initialize_campaign_table():
                 proof_points TEXT,
                 restrictions TEXT,
                 success_metrics TEXT,
+                ai_provider TEXT,
+                ai_model TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
+        # Add columns if they don't exist (for existing databases)
+        cursor = conn.execute("PRAGMA table_info(campaign_briefs)")
+        columns = [row[1] for row in cursor.fetchall()]
+
+        if "ai_provider" not in columns:
+            conn.execute("ALTER TABLE campaign_briefs ADD COLUMN ai_provider TEXT")
+        if "ai_model" not in columns:
+            conn.execute("ALTER TABLE campaign_briefs ADD COLUMN ai_model TEXT")
 
 
 def save_campaign_brief(data):
@@ -175,8 +186,10 @@ def save_campaign_brief(data):
                 benefits,
                 proof_points,
                 restrictions,
-                success_metrics
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                success_metrics,
+                ai_provider,
+                ai_model
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             data["campaign_name"],
             data["objective"],
@@ -194,7 +207,9 @@ def save_campaign_brief(data):
             data["benefits"],
             data["proof_points"],
             data["restrictions"],
-            data["success_metrics"]
+            data["success_metrics"],
+            data.get("ai_provider"),
+            data.get("ai_model"),
         ))
 
 
