@@ -21,6 +21,19 @@ def load_strategy_engine() -> Any:
     return module
 
 
+def load_ai_client() -> Any:
+    """Dynamically load 10_ai_client.py."""
+    client_path = BASE_DIR / "10_ai_client.py"
+    if not client_path.exists():
+        raise FileNotFoundError(f"AI client not found at {client_path}")
+    spec = importlib.util.spec_from_file_location("ai_client", str(client_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load module spec from {client_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _render_strategy_sections(strategy: Dict[str, Any]) -> None:
     """Render all structured strategy sections cleanly in Streamlit."""
     meta = strategy.get("_meta", {})
@@ -28,7 +41,8 @@ def _render_strategy_sections(strategy: Dict[str, Any]) -> None:
         st.caption(
             f"Brand: **{meta.get('brand_name', 'N/A')}** | "
             f"Campaign: **{meta.get('campaign_name', 'N/A')}** | "
-            f"Model: `{meta.get('model_used', 'Gemini')}`"
+            f"Agent: **{meta.get('agent_name', 'N/A')}** | "
+            f"Model: `{meta.get('model_used', 'N/A')}`"
         )
 
     # 1. Core Strategy Overview
@@ -160,16 +174,16 @@ def render_page() -> None:
     """Main entry point called by app.py."""
     st.header("🧠 AI Campaign Strategy")
     st.caption(
-        "Generate a grounded, brand-compliant marketing strategy from your saved Brand Profile and Campaign Brief."
+        "Choose a free AI Strategy Agent to generate a grounded, brand-compliant marketing strategy."
     )
 
     try:
         engine = load_strategy_engine()
+        ai_client_module = load_ai_client()
     except Exception as exc:
-        st.error(f"Failed to load strategy engine: {exc}")
+        st.error(f"Failed to load modules: {exc}")
         return
 
-    # Load saved inputs so the user can verify context before generating
     try:
         all_briefs = engine.get_all_briefs()
         inputs = engine.get_campaign_inputs(
@@ -185,7 +199,6 @@ def render_page() -> None:
 
     brand = inputs["brand_profile"]
 
-    # Allow choosing among saved Campaign Briefs if multiple exist
     selected_brief = inputs["campaign_brief"]
     if len(all_briefs) > 1:
         brief_labels = [
@@ -200,7 +213,87 @@ def render_page() -> None:
         )
         selected_brief = all_briefs[chosen_idx]
 
-    # Context summary bar
+    # ============================================================
+    # 5 Free AI Strategy Agents Selector
+    # ============================================================
+    st.divider()
+    st.subheader("🤖 Select Free AI Strategy Agent")
+
+    strategy_agents = ai_client_module.get_strategy_agents_for_ui()
+    provider_options = ai_client_module.get_provider_options_for_ui()
+    configured_providers = [name for name, info in provider_options.items() if info["enabled"]]
+
+    if not configured_providers:
+        st.error(
+            "No AI API key detected in `.env`. Add `GROQ_API_KEY` (unlocks Agents 1–3 immediately) "
+            "or `GEMINI_API_KEY` / `OPENROUTER_API_KEY` in your project `.env` file."
+        )
+        st.stop()
+
+    saved_provider = None
+    saved_model = None
+    if selected_brief and selected_brief.get("id"):
+        saved_config = ai_client_module.get_campaign_ai_config(selected_brief["id"])
+        if saved_config:
+            saved_provider = saved_config.get("provider")
+            saved_model = saved_config.get("model")
+
+    default_agent_idx = 0
+    for idx, ag in enumerate(strategy_agents):
+        if saved_provider and saved_model and ag["provider"] == saved_provider and ag["model"] == saved_model:
+            default_agent_idx = idx
+            break
+    else:
+        for idx, ag in enumerate(strategy_agents):
+            if ag["enabled"]:
+                default_agent_idx = idx
+                break
+
+    selected_agent_idx = st.selectbox(
+        "Choose Strategy Agent (5 Free Options)",
+        options=list(range(len(strategy_agents))),
+        index=default_agent_idx,
+        format_func=lambda i: strategy_agents[i]["status_label"],
+    )
+    chosen_agent = strategy_agents[selected_agent_idx]
+
+    selected_provider = chosen_agent["provider"]
+    selected_model = chosen_agent["model"]
+    selected_agent_name = chosen_agent["name"]
+    is_agent_enabled = chosen_agent["enabled"]
+
+    st.info(
+        f"**{chosen_agent['name']}** (`{chosen_agent['badge']}`)\n\n"
+        f"**Specialty:** {chosen_agent['specialty']}"
+    )
+
+    if not is_agent_enabled:
+        st.warning(
+            f"This agent requires `{chosen_agent['env_key']}` in your `.env` file. "
+            f"Agents 1–3 work automatically with `GROQ_API_KEY`."
+        )
+
+    with st.expander("Advanced: Manual Provider & Model Override", expanded=False):
+        use_manual = st.checkbox("Override agent preset with manual provider/model", value=False)
+        if use_manual:
+            c1, c2 = st.columns(2)
+            with c1:
+                prov_names = list(provider_options.keys())
+                manual_provider = st.selectbox(
+                    "Provider",
+                    options=prov_names,
+                    index=prov_names.index(selected_provider),
+                    format_func=lambda p: f"{p} {'✅' if provider_options[p]['enabled'] else '🔑'}",
+                )
+            with c2:
+                avail_models = provider_options[manual_provider]["models"]
+                manual_model = st.selectbox("Model", options=avail_models)
+
+            selected_provider = manual_provider
+            selected_model = manual_model
+            selected_agent_name = f"Custom ({manual_provider} · {manual_model})"
+            is_agent_enabled = provider_options[manual_provider]["enabled"]
+
     with st.expander("Active Brand Profile & Campaign Brief Context", expanded=False):
         c1, c2 = st.columns(2)
         with c1:
@@ -211,21 +304,29 @@ def render_page() -> None:
         with c2:
             st.markdown(f"**Campaign Name:** {selected_brief.get('campaign_name', 'N/A')}")
             st.markdown(f"**Objective:** {selected_brief.get('objective', 'N/A')}")
-            st.markdown(f"**Channels:** {selected_brief.get('marketing_channels', 'N/A')}")
+            st.markdown(f"**Channels:** {selected_brief.get('channels', 'N/A')}")
             st.markdown(f"**Budget Range:** {selected_brief.get('budget_range', 'N/A')}")
 
-    # Generate Strategy Action Button
     if st.button("✨ Generate Campaign Strategy", type="primary", use_container_width=True):
-        with st.spinner("Generating structured strategy with Gemini AI..."):
-            try:
-                generated = engine.generate_strategy(selected_brief=selected_brief)
-                st.session_state["generated_strategy"] = generated
-                st.session_state["strategy_approved"] = False
-                st.success("Campaign strategy generated successfully!")
-            except Exception as exc:
-                st.error(f"Strategy generation failed: {exc}")
+        if not is_agent_enabled:
+            st.error(
+                f"Cannot generate: `{provider_options[selected_provider]['env_key']}` is missing in `.env`."
+            )
+        else:
+            with st.spinner(f"Generating structured strategy with {selected_agent_name}..."):
+                try:
+                    generated = engine.generate_strategy(
+                        selected_brief=selected_brief,
+                        provider=selected_provider,
+                        model=selected_model,
+                        agent_name=selected_agent_name,
+                    )
+                    st.session_state["generated_strategy"] = generated
+                    st.session_state["strategy_approved"] = False
+                    st.success(f"Campaign strategy generated successfully using {selected_agent_name}!")
+                except Exception as exc:
+                    st.error(f"Strategy generation failed: {exc}")
 
-    # Render strategy if present in session state
     if "generated_strategy" in st.session_state and st.session_state["generated_strategy"]:
         st.divider()
         _render_strategy_sections(st.session_state["generated_strategy"])

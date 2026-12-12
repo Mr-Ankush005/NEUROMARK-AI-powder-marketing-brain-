@@ -1,23 +1,17 @@
-
 import importlib.util
 import json
-import os
-import time
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
-from groq import Groq
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env", override=True)
 
-DEFAULT_MODEL = "openai/gpt-oss-120b"
-
 
 def load_module(module_name: str, file_path: Path) -> Any:
     """Dynamically load a numbered project module from disk."""
-
     if not file_path.exists():
         raise FileNotFoundError(
             f"Required module file not found: {file_path}"
@@ -40,12 +34,10 @@ def load_module(module_name: str, file_path: Path) -> Any:
 
 def get_all_briefs() -> List[Dict[str, Any]]:
     """Retrieve all saved Campaign Briefs from SQLite."""
-
     db = load_module("db_module", BASE_DIR / "19_db.py")
 
     if hasattr(db, "get_campaign_briefs"):
         briefs = db.get_campaign_briefs()
-
         return [
             dict(b) if not isinstance(b, dict) else b
             for b in (briefs or [])
@@ -53,7 +45,6 @@ def get_all_briefs() -> List[Dict[str, Any]]:
 
     if hasattr(db, "get_latest_campaign_brief"):
         latest = db.get_latest_campaign_brief()
-
         return [
             dict(latest) if not isinstance(latest, dict) else latest
         ] if latest else []
@@ -65,16 +56,13 @@ def get_campaign_inputs(
     selected_brief: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """Load the saved Brand Profile and Campaign Brief."""
-
     db = load_module("db_module", BASE_DIR / "19_db.py")
 
     if hasattr(db, "get_brand_profile"):
         brand = db.get_brand_profile()
-
     elif hasattr(db, "get_all_brands"):
         brands = db.get_all_brands()
         brand = brands[-1] if brands else None
-
     else:
         raise AttributeError(
             "19_db.py does not expose a brand retrieval function."
@@ -87,14 +75,11 @@ def get_campaign_inputs(
 
     if selected_brief is not None:
         brief = selected_brief
-
     elif hasattr(db, "get_latest_campaign_brief"):
         brief = db.get_latest_campaign_brief()
-
     elif hasattr(db, "get_campaign_briefs"):
         briefs = db.get_campaign_briefs()
         brief = briefs[-1] if briefs else None
-
     else:
         raise AttributeError(
             "19_db.py does not expose a campaign brief retrieval function."
@@ -115,12 +100,21 @@ def get_campaign_inputs(
     }
 
 
+def _clean_json_text(raw_text: str) -> str:
+    """Strip reasoning tags or markdown code fences before json.loads."""
+    text = raw_text.strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
 def build_strategy_prompt(
     brand_profile: Dict[str, Any],
     campaign_brief: Dict[str, Any]
 ) -> str:
     """Build a grounded prompt for structured marketing strategy generation."""
-
     required_schema = {
         "campaign_summary": "string",
         "campaign_positioning": "string",
@@ -186,94 +180,62 @@ REQUIRED OUTPUT JSON SCHEMA:
 
 
 def generate_strategy(
-    model_name: str = DEFAULT_MODEL,
     selected_brief: Optional[Dict[str, Any]] = None,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    agent_name: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Generate a structured marketing strategy using Groq."""
+    """Generate a structured marketing strategy using the selected AI agent/provider."""
+    ai_client_module = load_module("ai_client_module", BASE_DIR / "10_ai_client.py")
+    ai_client = ai_client_module.get_ai_client()
 
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not provider or not model:
+        if selected_brief and selected_brief.get("id"):
+            saved_config = ai_client_module.get_campaign_ai_config(selected_brief["id"])
+            if saved_config:
+                provider = provider or saved_config.get("provider")
+                model = model or saved_config.get("model")
 
-    if not api_key:
-        raise RuntimeError(
-            "GROQ_API_KEY is missing or unset in .env. "
-            "Add your Groq API key before running."
-        )
-
-    inputs = get_campaign_inputs(
-        selected_brief=selected_brief
-    )
+    inputs = get_campaign_inputs(selected_brief=selected_brief)
 
     prompt = build_strategy_prompt(
         brand_profile=inputs["brand_profile"],
         campaign_brief=inputs["campaign_brief"],
     )
 
-    client = Groq(api_key=api_key)
+    system_prompt = (
+        "You are a senior marketing strategist. "
+        "Return valid JSON only. Follow the exact "
+        "requested output structure. Do not include "
+        "Markdown or explanations outside the JSON."
+    )
 
-    response = None
-    last_error = None
+    response_data = ai_client.generate(
+        system_prompt=system_prompt,
+        user_prompt=prompt,
+        temperature=0.3,
+        max_tokens=6000,
+        response_format={"type": "json_object"},
+        provider=provider,
+        model=model,
+    )
 
-    for attempt in range(1, 3):
-        try:
-            response = client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are a senior marketing strategist. "
-                            "Return valid JSON only. Follow the exact "
-                            "requested output structure. Do not include "
-                            "Markdown or explanations outside the JSON."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": prompt,
-                    },
-                ],
-                temperature=0.3,
-                max_completion_tokens=6000,
-                response_format={
-                    "type": "json_object"
-                },
-            )
-
-            break
-
-        except Exception as exc:
-            last_error = exc
-
-            status_code = getattr(exc, "status_code", None)
-
-            if status_code in (429, 500, 502, 503, 504):
-                if attempt < 2:
-                    time.sleep(attempt * 2)
-                    continue
-
-            raise RuntimeError(
-                f"Groq strategy generation failed: {exc}"
-            ) from exc
-
-    if response is None or not response.choices:
-        raise RuntimeError(
-            f"Groq returned no strategy response. "
-            f"Last error: {last_error}"
-        )
-
-    response_text = response.choices[0].message.content
+    response_text = response_data["content"]
+    actual_model = response_data["model"]
+    actual_provider = response_data["provider"]
 
     if not response_text:
         raise RuntimeError(
-            "Groq returned an empty strategy response."
+            f"{actual_provider} returned an empty strategy response."
         )
 
-    try:
-        strategy_data = json.loads(response_text)
+    cleaned_text = _clean_json_text(response_text)
 
+    try:
+        strategy_data = json.loads(cleaned_text)
     except json.JSONDecodeError as exc:
         raise ValueError(
-            "Groq returned invalid strategy JSON. "
+            f"{actual_provider} returned invalid strategy JSON. "
             "Please try generating again."
         ) from exc
 
@@ -309,8 +271,9 @@ def generate_strategy(
         )
 
     strategy_data["_meta"] = {
-        "model_used": response.model or model_name,
-        "provider": "Groq",
+        "agent_name": agent_name or f"{actual_provider} ({actual_model})",
+        "model_used": actual_model,
+        "provider": actual_provider,
         "brand_name": inputs["brand_profile"].get(
             "brand_name", "Unknown Brand"
         ),
@@ -319,4 +282,19 @@ def generate_strategy(
         ),
     }
 
+    if selected_brief and selected_brief.get("id"):
+        ai_client_module.save_campaign_ai_config(
+            selected_brief["id"],
+            actual_provider,
+            actual_model,
+        )
+
     return strategy_data
+
+
+if __name__ == "__main__":
+    try:
+        result = generate_strategy()
+        print(json.dumps(result, indent=2, default=str))
+    except Exception as e:
+        print(f"Error: {e}")
