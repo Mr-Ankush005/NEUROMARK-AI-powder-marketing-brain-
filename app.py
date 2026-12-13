@@ -304,14 +304,9 @@ elif page == "Content Calendar":
 
 elif page == "KPI Planner":
 
-    st.header("📈 KPI Planner")
-
-    st.info(
-        "KPI Planning module. Set 6."
-    )
-
-    st.caption(
-        "KPI planning functionality will be connected here."
+    load_and_render_page(
+        "kpi_planner_page",
+        "07_KPI_Planner.py"
     )
 
 
@@ -321,41 +316,20 @@ elif page == "KPI Planner":
 
 elif page == "Performance Analytics":
 
-    st.header("📊 Performance Analytics")
-
-    if df is not None:
-
-        st.subheader("Historical Campaign Dataset")
-
-        st.dataframe(
-            df.head(10),
-            use_container_width=True
-        )
-
-    else:
-
-        st.warning(
-            "No active dataset found. "
-            "Upload a dataset through Dataset Manager."
-        )
-
-    st.info(
-        "Full Analytics module will be connected here."
+    load_and_render_page(
+        "performance_analytics_page",
+        "08_Performance_Analytics.py"
     )
-
-
 # ============================================================
 # 15. REVIEW AND EXPORT
 # ============================================================
 
 elif page == "Review & Export":
 
-    st.header("📦 Review & Export")
-
-    st.info(
-        "Review and Export modules will be implemented in Set 8 and Set 9."
+   load_and_render_page(
+        "review_export_page",
+        "09_Review_Export.py"
     )
-
 
 # ============================================================
 # 16. SIDEBAR FOOTER
