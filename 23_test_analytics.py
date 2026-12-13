@@ -23,7 +23,9 @@ sample_data = {
     "reach": 8000,
     "qualified_leads": 30,
     "landing_page_sessions": 300,
-    "engagement_denominator": "reach"
+    "reach": 8000,
+    "qualified_leads": 30,
+    "landing_page_sessions": 300
 }
 
 results = calculate_kpis(sample_data)
